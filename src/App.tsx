@@ -2,7 +2,31 @@ import type { Session } from '@supabase/supabase-js';
 import { useEffect, useMemo, useState } from 'react';
 import { supabase } from './supabase';
 
+// A shared posting (every member sees it) joined with the signed-in person's own
+// match row, which only they can read: score, gaps, resume, stage and marks.
+type Match = {
+  score: number | null;
+  gaps: string[];
+  matched: string[];
+  resume_path: string | null;
+  stage: string | null;
+  saved: boolean;
+  hidden: boolean;
+};
+type SharedJob = {
+  source: string;
+  source_id: string;
+  company: string;
+  title: string;
+  location: string | null;
+  url: string | null;
+  status: string;
+  first_seen_at: string;
+  offerstar_matches: Match[];
+};
 type Job = {
+  /** false when the job came from another member and this person's Offerstar hasn't scored it yet */
+  mine: boolean;
   source: string;
   source_id: string;
   company: string;
@@ -76,14 +100,17 @@ export function App() {
       </main>
     );
   }
-  return <Board key={session.user.id} />;
+  return <Board key={session.user.id} userId={session.user.id} />;
 }
 
-function Board() {
+const NO_MATCH: Match = { score: null, gaps: [], matched: [], resume_path: null, stage: null, saved: false, hidden: false };
+
+function Board({ userId }: { userId: string }) {
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [error, setError] = useState('');
   const [view, setView] = useState<View>('New');
   const [query, setQuery] = useState('');
+  const [onlyMine, setOnlyMine] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -92,13 +119,16 @@ function Board() {
       for (let from = 0; ; from += 1000) {
         const { data, error } = await supabase!
           .from('offerstar_jobs')
-          .select('*')
+          .select(
+            'source, source_id, company, title, location, url, status, first_seen_at, offerstar_matches(score, gaps, matched, resume_path, stage, saved, hidden)',
+          )
           .order('first_seen_at', { ascending: false })
           .order('source')
           .order('source_id')
           .range(from, from + 999);
         if (error) return setError(error.message);
-        all.push(...(data as Job[]));
+        for (const { offerstar_matches: [match], ...job } of data as SharedJob[])
+          all.push({ ...job, ...NO_MATCH, ...match, mine: !!match });
         if (data.length < 1000) break;
       }
       setJobs(all);
@@ -106,14 +136,13 @@ function Board() {
   }, []);
 
   async function mark(job: Job, patch: Partial<Pick<Job, 'saved' | 'hidden'>>) {
+    // A shared job may have no match row for this person yet, so insert or update it.
     const { error } = await supabase!
-      .from('offerstar_jobs')
-      .update(patch)
-      .eq('source', job.source)
-      .eq('source_id', job.source_id);
+      .from('offerstar_matches')
+      .upsert({ user_id: userId, source: job.source, source_id: job.source_id, ...patch }, { onConflict: 'user_id,source,source_id' });
     if (error) return setError(error.message);
     setError('');
-    setJobs((list) => list!.map((j) => (j.source === job.source && j.source_id === job.source_id ? { ...j, ...patch } : j)));
+    setJobs((list) => list!.map((j) => (j.source === job.source && j.source_id === job.source_id ? { ...j, ...patch, mine: true } : j)));
   }
 
   async function download(job: Job) {
@@ -127,13 +156,13 @@ function Board() {
   const days = useMemo(() => {
     const q = query.trim().toLowerCase();
     const shown = (jobs ?? []).filter(
-      (j) => inView[view](j) && `${j.title} ${j.company} ${j.location ?? ''}`.toLowerCase().includes(q),
+      (j) => inView[view](j) && (!onlyMine || j.score !== null) && `${j.title} ${j.company} ${j.location ?? ''}`.toLowerCase().includes(q),
     );
     const groups = new Map<string, Job[]>();
     for (const j of shown) groups.set(day(j.first_seen_at), [...(groups.get(day(j.first_seen_at)) ?? []), j]);
     for (const list of groups.values()) list.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
     return [...groups];
-  }, [jobs, view, query]);
+  }, [jobs, view, query, onlyMine]);
 
   return (
     <main>
@@ -155,6 +184,9 @@ function Board() {
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
+      <label className="toggle">
+        <input type="checkbox" checked={onlyMine} onChange={(e) => setOnlyMine(e.target.checked)} /> Only jobs scored for me
+      </label>
       {error && <p role="alert">{error}</p>}
       {!jobs && !error && <p>Loading…</p>}
       {jobs?.length === 0 && (
@@ -182,6 +214,9 @@ function Board() {
                     .filter(Boolean)
                     .join(' · ')}
                 </p>
+                {j.score === null && (
+                  <p className="gaps">Not scored for you yet. Run /offerstar:sync to score it against your profile.</p>
+                )}
                 {j.matched.length > 0 && <p className="gaps">Matches: {j.matched.join(', ')}</p>}
                 {j.gaps.length > 0 && <p className="gaps">Missing: {j.gaps.join(', ')}</p>}
               </div>

@@ -1,27 +1,11 @@
--- Run once in the Supabase SQL editor.
-create table if not exists public.offerstar_jobs (
-  user_id uuid not null references auth.users (id) on delete cascade,
-  source text not null,
-  source_id text not null,
-  company text not null,
-  title text not null,
-  location text,
-  url text,
-  score int,
-  gaps jsonb not null default '[]',
-  matched jsonb not null default '[]',
-  resume_path text,
-  status text not null default 'open',
-  stage text,
-  first_seen_at timestamptz not null,
-  last_seen_at timestamptz not null,
-  -- Set only from the dashboard; the sync never sends these.
-  saved boolean not null default false,
-  hidden boolean not null default false,
-  primary key (user_id, source, source_id)
-);
+-- Run once in the Supabase SQL editor. (Already ran the first version? Run migrate-shared-jobs.sql instead.)
+--
+-- Jobs are shared: a job anyone's Offerstar finds is shown to every member.
+-- Everything about a person stays private: their score, matched skills and gaps,
+-- tailored resume, application stage, and saved or hidden marks.
 
--- Who may upload. Reading is always limited to your own rows.
+-- Who may use the board. Each member can see only their own row, so
+-- `exists (select 1 from offerstar_members)` is true only for members.
 create table if not exists public.offerstar_members (
   user_id uuid primary key references auth.users (id) on delete cascade
 );
@@ -32,22 +16,90 @@ drop policy if exists offerstar_read_own_member on public.offerstar_members;
 create policy offerstar_read_own_member on public.offerstar_members
   for select to authenticated using ((select auth.uid()) = user_id);
 
-alter table public.offerstar_jobs enable row level security;
+-- The shared job list: the posting only, nothing about who found it or who applied.
+create table if not exists public.offerstar_jobs (
+  source text not null,
+  source_id text not null,
+  company text not null,
+  title text not null,
+  location text,
+  url text,
+  description text,
+  status text not null default 'open' check (status in ('open', 'closed')),
+  first_seen_at timestamptz not null,
+  last_seen_at timestamptz not null,
+  primary key (source, source_id)
+);
+create index if not exists offerstar_jobs_last_seen on public.offerstar_jobs (last_seen_at);
 
+-- When two members report the same job, keep the earliest first sighting, and take
+-- the status and details from whoever saw it most recently.
+create or replace function public.offerstar_merge_job() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  new.first_seen_at := least(old.first_seen_at, new.first_seen_at);
+  if new.last_seen_at < old.last_seen_at then
+    new.status := old.status;
+    new.last_seen_at := old.last_seen_at;
+    new.title := old.title;
+    new.location := old.location;
+    new.url := old.url;
+    new.description := coalesce(old.description, new.description);
+  end if;
+  new.description := coalesce(new.description, old.description);
+  return new;
+end $$;
+drop trigger if exists offerstar_merge_job on public.offerstar_jobs;
+create trigger offerstar_merge_job before update on public.offerstar_jobs
+  for each row execute function public.offerstar_merge_job();
+
+alter table public.offerstar_jobs enable row level security;
 revoke all on public.offerstar_jobs from anon, authenticated;
 grant select, insert, update on public.offerstar_jobs to authenticated;
 
-drop policy if exists offerstar_read_own on public.offerstar_jobs;
-create policy offerstar_read_own on public.offerstar_jobs
-  for select to authenticated using ((select auth.uid()) = user_id);
+drop policy if exists offerstar_jobs_read on public.offerstar_jobs;
+create policy offerstar_jobs_read on public.offerstar_jobs
+  for select to authenticated using (exists (select 1 from public.offerstar_members));
+drop policy if exists offerstar_jobs_add on public.offerstar_jobs;
+create policy offerstar_jobs_add on public.offerstar_jobs
+  for insert to authenticated with check (exists (select 1 from public.offerstar_members));
+drop policy if exists offerstar_jobs_change on public.offerstar_jobs;
+create policy offerstar_jobs_change on public.offerstar_jobs
+  for update to authenticated
+  using (exists (select 1 from public.offerstar_members))
+  with check (exists (select 1 from public.offerstar_members));
 
-drop policy if exists offerstar_insert_own on public.offerstar_jobs;
-create policy offerstar_insert_own on public.offerstar_jobs
+-- Each person's own view of a job. Only they can read or change their rows.
+create table if not exists public.offerstar_matches (
+  user_id uuid not null references auth.users (id) on delete cascade,
+  source text not null,
+  source_id text not null,
+  score int,
+  gaps jsonb not null default '[]',
+  matched jsonb not null default '[]',
+  resume_path text,
+  stage text,
+  -- Set only from the dashboard; the sync never sends these.
+  saved boolean not null default false,
+  hidden boolean not null default false,
+  primary key (user_id, source, source_id),
+  foreign key (source, source_id) references public.offerstar_jobs (source, source_id) on delete cascade
+);
+create index if not exists offerstar_matches_job on public.offerstar_matches (source, source_id);
+
+alter table public.offerstar_matches enable row level security;
+revoke all on public.offerstar_matches from anon, authenticated;
+grant select, insert, update on public.offerstar_matches to authenticated;
+
+drop policy if exists offerstar_matches_read_own on public.offerstar_matches;
+create policy offerstar_matches_read_own on public.offerstar_matches
+  for select to authenticated using ((select auth.uid()) = user_id);
+drop policy if exists offerstar_matches_add_own on public.offerstar_matches;
+create policy offerstar_matches_add_own on public.offerstar_matches
   for insert to authenticated
   with check ((select auth.uid()) = user_id and exists (select 1 from public.offerstar_members));
-
-drop policy if exists offerstar_update_own on public.offerstar_jobs;
-create policy offerstar_update_own on public.offerstar_jobs
+drop policy if exists offerstar_matches_change_own on public.offerstar_matches;
+create policy offerstar_matches_change_own on public.offerstar_matches
   for update to authenticated
   using ((select auth.uid()) = user_id)
   with check ((select auth.uid()) = user_id and exists (select 1 from public.offerstar_members));
@@ -81,13 +133,17 @@ create policy offerstar_delete_own_resume on storage.objects
   for delete to authenticated
   using (bucket_id = 'offerstar-resumes' and (storage.foldername(name))[1] = (select auth.uid())::text);
 
--- Daily cleanup: drop jobs not seen for 30 days, keeping saved and applied ones.
+-- Daily cleanup: drop jobs nobody has seen for 30 days, unless a member saved or
+-- applied to it. Their match rows go with them; each person's next sync removes
+-- the matching resume files.
 create extension if not exists pg_cron;
 select cron.schedule(
   'offerstar-cleanup',
   '30 21 * * *', -- 03:00 IST
-  $$delete from public.offerstar_jobs
-    where last_seen_at < now() - interval '30 days'
-      and not saved
-      and (stage is null or stage = 'drafted')$$
+  $$delete from public.offerstar_jobs j
+    where j.last_seen_at < now() - interval '30 days'
+      and not exists (
+        select 1 from public.offerstar_matches m
+        where m.source = j.source and m.source_id = j.source_id
+          and (m.saved or (m.stage is not null and m.stage <> 'drafted')))$$
 );

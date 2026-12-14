@@ -19,3 +19,5 @@ article > div:not(.actions) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 a { color: inherit; }
 code { overflow-wrap: anywhere; }
 @media (max-width: 520px) { .actions { flex-direction: column; } }
+.toggle { display: flex; gap: 8px; align-items: center; margin: 8px 0; font-size: 13px; }
+.toggle input { width: auto; }
