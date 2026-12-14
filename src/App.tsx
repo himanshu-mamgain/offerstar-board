@@ -76,10 +76,10 @@ export function App() {
       </main>
     );
   }
-  return <Board key={session.user.id} userId={session.user.id} />;
+  return <Board key={session.user.id} />;
 }
 
-function Board({ userId }: { userId: string }) {
+function Board() {
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [error, setError] = useState('');
   const [view, setView] = useState<View>('New');
@@ -159,7 +159,11 @@ function Board({ userId }: { userId: string }) {
       {!jobs && !error && <p>Loading…</p>}
       {jobs?.length === 0 && (
         <p>
-          No jobs yet. Put <code>BOARD_USER_ID={userId}</code> in <code>.env</code>, then run <code>npm run sync</code>.
+          No jobs yet. With Offerstar installed, run{' '}
+          <code>
+            offerstar board login {import.meta.env.VITE_SUPABASE_URL} {import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}
+          </code>{' '}
+          once, then <code>/offerstar:sync</code> in Claude Code. The board owner must add you as a member before you can upload.
         </p>
       )}
       {!!jobs?.length && days.length === 0 && <p>Nothing here.</p>}
