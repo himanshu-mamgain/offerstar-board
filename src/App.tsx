@@ -1,0 +1,195 @@
+import type { Session } from '@supabase/supabase-js';
+import { useEffect, useMemo, useState } from 'react';
+import { supabase } from './supabase';
+
+type Job = {
+  source: string;
+  source_id: string;
+  company: string;
+  title: string;
+  location: string | null;
+  url: string | null;
+  score: number | null;
+  gaps: string[];
+  matched: string[];
+  resume_path: string | null;
+  status: string;
+  stage: string | null;
+  first_seen_at: string;
+  saved: boolean;
+  hidden: boolean;
+};
+
+const VIEWS = ['New', 'Saved', 'Applications', 'Hidden'] as const;
+type View = (typeof VIEWS)[number];
+
+const applied = (j: Job) => j.stage !== null && j.stage !== 'drafted';
+const inView: Record<View, (j: Job) => boolean> = {
+  New: (j) => !j.hidden && j.status === 'open' && !applied(j),
+  Saved: (j) => j.saved && !j.hidden,
+  Applications: applied,
+  Hidden: (j) => j.hidden,
+};
+
+const day = (iso: string) =>
+  new Date(iso).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+
+export function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    if (!supabase) return;
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setReady(true);
+    });
+    const { data } = supabase.auth.onAuthStateChange((_event, next) => setSession(next));
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  if (!supabase) {
+    return (
+      <main>
+        <h1>Offerstar Board</h1>
+        <p>Supabase is not configured. Add the two VITE_ variables and rebuild (see the README).</p>
+      </main>
+    );
+  }
+  if (!ready) return <main>Loading…</main>;
+  if (!session) {
+    return (
+      <main>
+        <h1>Offerstar Board</h1>
+        <p>Your daily job matches.</p>
+        <button
+          className="primary"
+          onClick={() =>
+            supabase!.auth.signInWithOAuth({
+              provider: 'github',
+              options: { redirectTo: location.origin + location.pathname },
+            })
+          }
+        >
+          Sign in with GitHub
+        </button>
+      </main>
+    );
+  }
+  return <Board key={session.user.id} userId={session.user.id} />;
+}
+
+function Board({ userId }: { userId: string }) {
+  const [jobs, setJobs] = useState<Job[] | null>(null);
+  const [error, setError] = useState('');
+  const [view, setView] = useState<View>('New');
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    (async () => {
+      const all: Job[] = [];
+      // PostgREST returns at most 1000 rows per request.
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase!
+          .from('offerstar_jobs')
+          .select('*')
+          .order('first_seen_at', { ascending: false })
+          .order('source')
+          .order('source_id')
+          .range(from, from + 999);
+        if (error) return setError(error.message);
+        all.push(...(data as Job[]));
+        if (data.length < 1000) break;
+      }
+      setJobs(all);
+    })();
+  }, []);
+
+  async function mark(job: Job, patch: Partial<Pick<Job, 'saved' | 'hidden'>>) {
+    const { error } = await supabase!
+      .from('offerstar_jobs')
+      .update(patch)
+      .eq('source', job.source)
+      .eq('source_id', job.source_id);
+    if (error) return setError(error.message);
+    setError('');
+    setJobs((list) => list!.map((j) => (j.source === job.source && j.source_id === job.source_id ? { ...j, ...patch } : j)));
+  }
+
+  async function download(job: Job) {
+    const name = `${job.company}-resume.pdf`.replace(/[^\w.-]+/g, '-');
+    const { data, error } = await supabase!.storage.from('offerstar-resumes').createSignedUrl(job.resume_path!, 60, { download: name });
+    if (error) return setError(error.message);
+    setError('');
+    location.assign(data.signedUrl);
+  }
+
+  const days = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const shown = (jobs ?? []).filter(
+      (j) => inView[view](j) && `${j.title} ${j.company} ${j.location ?? ''}`.toLowerCase().includes(q),
+    );
+    const groups = new Map<string, Job[]>();
+    for (const j of shown) groups.set(day(j.first_seen_at), [...(groups.get(day(j.first_seen_at)) ?? []), j]);
+    for (const list of groups.values()) list.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+    return [...groups];
+  }, [jobs, view, query]);
+
+  return (
+    <main>
+      <header>
+        <h1>Offerstar Board</h1>
+        <button onClick={() => supabase!.auth.signOut()}>Sign out</button>
+      </header>
+      <nav>
+        {VIEWS.map((v) => (
+          <button key={v} aria-pressed={v === view} onClick={() => setView(v)}>
+            {v} {jobs ? jobs.filter(inView[v]).length : ''}
+          </button>
+        ))}
+      </nav>
+      <input
+        type="search"
+        aria-label="Search jobs"
+        placeholder="Search title, company or city"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      {error && <p role="alert">{error}</p>}
+      {!jobs && !error && <p>Loading…</p>}
+      {jobs?.length === 0 && (
+        <p>
+          No jobs yet. Put <code>BOARD_USER_ID={userId}</code> in <code>.env</code>, then run <code>npm run sync</code>.
+        </p>
+      )}
+      {!!jobs?.length && days.length === 0 && <p>Nothing here.</p>}
+      {days.map(([label, list]) => (
+        <section key={label}>
+          <h2>
+            {label} · {list.length}
+          </h2>
+          {list.map((j) => (
+            <article key={`${j.source}:${j.source_id}`}>
+              <strong className="score">{j.score ?? '–'}</strong>
+              <div>
+                <h3>{j.url ? <a href={j.url} target="_blank" rel="noreferrer">{j.title}</a> : j.title}</h3>
+                <p>
+                  {[j.company, j.location, applied(j) ? j.stage : null, j.status === 'closed' ? 'closed' : null]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+                {j.matched.length > 0 && <p className="gaps">Matches: {j.matched.join(', ')}</p>}
+                {j.gaps.length > 0 && <p className="gaps">Missing: {j.gaps.join(', ')}</p>}
+              </div>
+              <div className="actions">
+                {j.resume_path && <button className="primary" onClick={() => download(j)}>Resume</button>}
+                <button onClick={() => mark(j, { saved: !j.saved })}>{j.saved ? 'Unsave' : 'Save'}</button>
+                <button onClick={() => mark(j, { hidden: !j.hidden })}>{j.hidden ? 'Restore' : 'Hide'}</button>
+              </div>
+            </article>
+          ))}
+        </section>
+      ))}
+    </main>
+  );
+}
