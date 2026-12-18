@@ -20,11 +20,15 @@ type Job = {
   hidden: boolean;
 };
 
-const VIEWS = ['New', 'Saved', 'Applications', 'Hidden'] as const;
+const VIEWS = ['Today', 'New', 'Saved', 'Applications', 'Hidden'] as const;
 type View = (typeof VIEWS)[number];
 
 const applied = (j: Job) => j.stage !== null && j.stage !== 'drafted';
+// Found since midnight on this device: what the morning's daily run brought in.
+const isToday = (iso: string) => new Date(iso).toDateString() === new Date().toDateString();
+
 const inView: Record<View, (j: Job) => boolean> = {
+  Today: (j) => !j.hidden && j.status === 'open' && !applied(j) && isToday(j.first_seen_at),
   New: (j) => !j.hidden && j.status === 'open' && !applied(j),
   Saved: (j) => j.saved && !j.hidden,
   Applications: applied,
@@ -82,7 +86,7 @@ export function App() {
 function Board() {
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [error, setError] = useState('');
-  const [view, setView] = useState<View>('New');
+  const [view, setView] = useState<View>('Today');
   const [query, setQuery] = useState('');
 
   useEffect(() => {
@@ -166,7 +170,13 @@ function Board() {
           once, then <code>/offerstar:sync</code> in Claude Code. The board owner must add you as a member before you can upload.
         </p>
       )}
-      {!!jobs?.length && days.length === 0 && <p>Nothing here.</p>}
+      {!!jobs?.length && days.length === 0 && (
+        <p>
+          {view === 'Today'
+            ? "No new jobs yet today. Offerstar's daily run (offerstar schedule) scans every morning and sends them here; see New for earlier days."
+            : 'Nothing here.'}
+        </p>
+      )}
       {days.map(([label, list]) => (
         <section key={label}>
           <h2>

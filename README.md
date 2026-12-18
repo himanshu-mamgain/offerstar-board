@@ -13,7 +13,7 @@ A dashboard for the jobs [Offerstar](https://github.com/himanshu-mamgain/offerst
 
 ## Each user
 
-With [Offerstar](https://github.com/himanshu-mamgain/offerstar) and its Claude Code plugin installed, copy the login command the empty dashboard shows and run it once in a terminal. Then run `/offerstar:sync` in Claude Code.
+With [Offerstar](https://github.com/himanshu-mamgain/offerstar) and its Claude Code plugin installed, copy the login command the empty dashboard shows and run it once in a terminal. Then run `/offerstar:sync` in Claude Code. After that, `offerstar schedule` sends new jobs here every morning by itself (scan, score, sync); the board opens on **Today**, the jobs found since midnight. `/offerstar:sync` adds tailored resumes for your best matches.
 
 It finds jobs using your own profile, tailors resumes for your top matches and uploads them under your login. No secret key is needed.
 
